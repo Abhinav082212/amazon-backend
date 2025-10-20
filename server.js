@@ -1,38 +1,41 @@
+// ✅ Import dependencies
 const express = require('express');
 const mysql = require('mysql');
 const bodyParser = require('body-parser');
 const session = require('express-session');
-const cors = require('cors');
-const path = require('path');
 
 const app = express();
 
-// ✅ Enable CORS for your frontend (GitHub Pages or localhost)
-app.use(cors({
-  origin: ['https://abhinav082212.github.io', 'http://localhost:5500'], // allow GitHub Pages + local
-  methods: ['GET', 'POST', 'PUT', 'DELETE'],
-  credentials: true
-}));
-
+// ✅ Basic Middleware
 app.use(bodyParser.json());
 app.use(session({
-  secret: 'secret_change',
+  secret: 'super_secret_key',
   resave: false,
   saveUninitialized: false,
   cookie: { maxAge: 24 * 60 * 60 * 1000 }
 }));
-app.use(express.static(path.join(__dirname, 'public')));
 
-// ✅ Database helper
+// ✅ Manual headers to allow GitHub Pages (no cors package needed)
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', 'https://abhinav082212.github.io'); // your frontend domain
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(200);
+  }
+  next();
+});
+
+// ✅ MySQL Database helper
 function queryDB(sql, values = []) {
   return new Promise((resolve, reject) => {
     const connection = mysql.createConnection({
-      host: process.env.DB_HOST || 'sql12.freesqldatabase.com',
-      user: process.env.DB_USER || 'sql12802679',
-      password: process.env.DB_PASS || '4MILvy77BL',
-      database: process.env.DB_NAME || 'sql12802679',
-      port: process.env.DB_PORT || 3306,
-      connectTimeout: 10000
+      host: 'sql12.freesqldatabase.com',
+      user: 'sql12802679',
+      password: '4MILvy77BL',
+      database: 'sql12802679',
+      port: 3306
     });
     connection.connect(err => {
       if (err) return reject(err);
@@ -45,23 +48,23 @@ function queryDB(sql, values = []) {
   });
 }
 
-// ✅ Auth middleware
+// ✅ Check login middleware
 function requireLogin(req, res, next) {
   if (req.session && req.session.user) return next();
-  return res.status(401).json({ error: 'unauthenticated' });
+  return res.status(401).json({ error: 'Please login first' });
 }
 
 // ✅ REGISTER
 app.post('/api/register', async (req, res) => {
   const { username, password } = req.body;
   if (!username || !password)
-    return res.status(400).json({ error: 'missing fields' });
+    return res.status(400).json({ error: 'Missing username or password' });
 
   try {
     await queryDB('INSERT INTO users (username, password) VALUES (?, ?)', [username, password]);
-    res.json({ ok: true, message: 'Registration successful' });
+    res.json({ ok: true, message: 'Registration successful 🎉' });
   } catch (err) {
-    console.error('Register error:', err);
+    console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -70,16 +73,14 @@ app.post('/api/register', async (req, res) => {
 app.post('/api/login', async (req, res) => {
   const { username, password } = req.body;
   try {
-    const rows = await queryDB('SELECT id, username FROM users WHERE username=? AND password=?', [username, password]);
-    if (!rows.length) return res.status(401).json({ error: 'Invalid username or password' });
+    const users = await queryDB('SELECT * FROM users WHERE username=? AND password=?', [username, password]);
+    if (!users.length) return res.status(401).json({ error: 'Invalid credentials' });
 
-    req.session.user = { id: rows[0].id, username: rows[0].username };
-    req.session.cart = req.session.cart || [];
-    req.session.pay = req.session.pay || { balance: 500 };
-
-    res.json({ ok: true, message: 'Login successful' });
+    req.session.user = { id: users[0].id, username: users[0].username };
+    req.session.cart = [];
+    res.json({ ok: true, message: 'Login successful 🚀' });
   } catch (err) {
-    console.error('Login error:', err);
+    console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
@@ -92,89 +93,69 @@ app.get('/api/logout', (req, res) => {
 // ✅ PRODUCTS
 app.get('/api/products', async (req, res) => {
   try {
-    const rows = await queryDB('SELECT id, name, price, image FROM products');
-    rows.forEach(p => {
-      if (!p.image || !p.image.trim()) {
-        p.image = `https://picsum.photos/seed/${p.id}/400/300`;
-      }
-    });
-    res.json(rows);
+    const products = await queryDB('SELECT * FROM products');
+    res.json(products);
   } catch (err) {
-    console.error('Products error:', err);
+    console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
 // ✅ CART - GET
 app.get('/api/cart', requireLogin, (req, res) => {
-  req.session.cart = req.session.cart || [];
-  res.json(req.session.cart);
+  res.json(req.session.cart || []);
 });
 
-// ✅ CART - ADD/UPDATE
+// ✅ CART - ADD
 app.post('/api/cart/add', requireLogin, async (req, res) => {
-  let { id, qty } = req.body;
-  id = Number(id);
-  qty = Number(qty) || 1;
-
+  const { id, qty } = req.body;
   try {
-    const rows = await queryDB('SELECT id, name, price, image FROM products WHERE id=?', [id]);
+    const rows = await queryDB('SELECT * FROM products WHERE id=?', [id]);
     if (!rows.length) return res.status(404).json({ error: 'Product not found' });
 
     const product = rows[0];
-    if (!product.image || !product.image.trim()) {
-      product.image = `https://picsum.photos/seed/${product.id}/400/300`;
-    }
-
     req.session.cart = req.session.cart || [];
-    const existing = req.session.cart.find(x => x.product_id === product.id);
+
+    const existing = req.session.cart.find(p => p.id === id);
     if (existing) {
       existing.qty = qty;
-      if (existing.qty <= 0)
-        req.session.cart = req.session.cart.filter(x => x.product_id !== product.id);
-    } else if (qty > 0) {
-      req.session.cart.push({
-        product_id: product.id,
-        name: product.name,
-        price: Number(product.price),
-        image: product.image,
-        qty: qty
-      });
+    } else {
+      req.session.cart.push({ ...product, qty });
     }
 
     res.json({ ok: true, cart: req.session.cart });
   } catch (err) {
-    console.error('Cart add error:', err);
+    console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
 // ✅ CHECKOUT
 app.post('/api/checkout', requireLogin, async (req, res) => {
-  const cart = req.session.cart || [];
-  if (cart.length === 0)
-    return res.status(400).json({ error: 'Cart is empty' });
-
-  const amount = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   const { method } = req.body;
+  const cart = req.session.cart || [];
+  if (!cart.length) return res.status(400).json({ error: 'Cart is empty' });
 
+  const total = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
   try {
-    const result = await queryDB(
-      'INSERT INTO orders (user_id, amount, items) VALUES (?, ?, ?)',
-      [req.session.user.id, amount, JSON.stringify(cart)]
-    );
+    await queryDB('INSERT INTO orders (user_id, amount, items) VALUES (?, ?, ?)', [
+      req.session.user.id,
+      total,
+      JSON.stringify(cart)
+    ]);
     req.session.cart = [];
-    res.json({ ok: true, orderId: result.insertId, paidWith: method || 'unknown' });
+    res.json({ ok: true, message: `Order placed successfully using ${method}` });
   } catch (err) {
-    console.error('Checkout error:', err);
+    console.error(err);
     res.status(500).json({ error: 'Database error' });
   }
 });
 
-// ✅ Health check route
+// ✅ Root route
 app.get('/', (req, res) => {
-  res.send('Backend server running successfully 🚀');
+  res.send('Backend running fine 🚀');
 });
 
+// ✅ Start server
 const PORT = process.env.PORT || 9844;
 app.listen(PORT, () => console.log(`✅ Server running on port ${PORT}`));
